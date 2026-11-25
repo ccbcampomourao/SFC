@@ -111,7 +111,8 @@ async function enviarFormularioLogin() {
       alternarModoLogin("login");
       return;
     }
-    await api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: usuario, password: senha }) });
+    const r = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: usuario, password: senha }) });
+    try { localStorage.setItem("prumo-nome", (r && r.nome) || usuario); } catch {} // só para a saudação "Bom dia, Bruno"
     location.replace("/empresas.html");
   } catch (err) {
     if (err.naoConfirmado) {

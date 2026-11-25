@@ -1,0 +1,165 @@
+/* =========================================================================
+   PRUMO — VISUAL 2 (nov/2026). Carrega DEPOIS do style.css e só muda aparência.
+   Inter / Inter Tight, fundo frio com brilho sutil, app num quadro flutuante (telas largas),
+   menu azul-noite com marcador que desliza, cartões com brilho na borda que segue o mouse.
+   Regras: só anima opacity/transform/background-position; nada pisca em re-render;
+   respeita "reduzir movimento". Os efeitos com mouse estão em movimento.js.
+   ========================================================================= */
+:root {
+  --fonte-titulo: "Inter Tight", Inter, system-ui, sans-serif;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --tinta: #0E1522; --ink-2: #0E1522;
+  --ink: #0E1726; --ink-soft: #5A6475; --ink-3: #8D96A5;
+  --paper: #EEF0F4; --paper-2: #F6F7F9; --paper-panel: #FFFFFF; --campo: #FFFFFF;
+  --line: #E6E9EE; --line-strong: #D3D9E2;
+  --blue: #B85A2E; --blue-escuro: #9C4721; --blue-bright: #E08A55; --blue-soft: #F8EBE2; --blue-line: #EBCBB5;
+  --verde: #12784F; --verde-vivo: #16875A; --verde-bg: #E7F5EE; --verde-line: #BFE3D0;
+  --vermelho: #C23B28; --vermelho-escuro: #9E2C1C; --vermelho-bg: #FCEBE8; --vermelho-line: #F2C6BE;
+  --amber: #946006; --amber-vivo: #C98A12; --amber-bg: #FDF4E1; --amber-line: #F0D9A6;
+  --gradiente-marca: linear-gradient(135deg, #A84B22 0%, #E08A55 100%);
+  --cobre: var(--gradiente-marca);
+  --raio: 18px; --raio-sm: 14px; --raio-xs: 10px; --raio-ctl: 11px;
+  --sombra: 0 1px 2px rgba(14, 23, 38, .04);
+  --sombra-painel: 0 1px 2px rgba(14, 23, 38, .04), 0 6px 20px -8px rgba(14, 23, 38, .10);
+  --sombra-md: 0 10px 26px -8px rgba(14, 23, 38, .16);
+  --sombra-lg: 0 40px 90px -20px rgba(7, 10, 16, .45);
+  --quadro: 12px;
+}
+body { background: var(--paper); font-feature-settings: "cv11", "ss01"; }
+::selection { background: #F7D9C5; }
+h1, h2, h3, h4 { font-family: var(--fonte-titulo); font-weight: 600; letter-spacing: -.025em; }
+.kpi-numero, .kpi2-num, .num-grande, .gauge-num { font-family: var(--fonte-titulo); font-weight: 600; letter-spacing: -.03em; }
+:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
+
+/* ---------- fundo com brilho sutil + quadro flutuante (telas largas) ---------- */
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+  background: radial-gradient(40% 50% at 88% -5%, rgba(224, 138, 85, .16), transparent 70%), radial-gradient(45% 55% at -5% 105%, rgba(60, 91, 191, .10), transparent 70%), #E7EAF0; }
+@media (min-width: 1100px) {
+  body:has(.app-shell) { padding: var(--quadro); }
+  .app-shell { min-height: calc(100vh - 2 * var(--quadro)); border-radius: 24px; overflow: clip; background: var(--paper);
+    box-shadow: 0 0 0 1px rgba(14, 23, 38, .05), 0 30px 70px -28px rgba(14, 23, 38, .35); }
+  .app-sidebar { top: var(--quadro); height: calc(100vh - 2 * var(--quadro)); }
+  .painel-direito { top: 120px; max-height: calc(100vh - 140px); }
+}
+
+/* ---------- menu lateral ---------- */
+.app-sidebar { background: radial-gradient(120% 50% at 0% 0%, rgba(224, 138, 85, .10), transparent 60%), linear-gradient(180deg, #152033 0%, #0E1522 100%); }
+.app-nav { position: relative; }
+.app-nav-link { color: #AAB4C6; font-weight: 500; z-index: 1; transition: color .2s ease; }
+.app-nav-link .ico { transition: transform .35s cubic-bezier(.3, 1.6, .5, 1), color .2s ease; }
+.app-nav-link:hover .ico { transform: scale(1.12); }
+.app-nav-link.ativo { background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); color: #fff; }
+.app-nav-link.ativo .ico { color: var(--blue-bright); }
+.app-nav-link.ativo::before { background: var(--blue-bright); }
+/* marcador que desliza (movimento.js): substitui o fundo de "passar o mouse" */
+.app-nav.com-realce .app-nav-link:hover { background: transparent; }
+.app-nav.com-realce .app-nav-link.ativo { background: transparent; box-shadow: none; }
+.nav-realce { position: absolute; left: 0; right: 0; top: 0; height: 38px; border-radius: 10px; pointer-events: none; z-index: 0;
+  background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); opacity: 0;
+  transition: transform .38s cubic-bezier(.3, 1.25, .5, 1), height .3s ease, opacity .2s ease; will-change: transform; }
+.nav-realce.pronto { opacity: 1; }
+.app-sidebar-titulo { color: #5F6B80; letter-spacing: .06em; font-weight: 600; }
+.btn-ghost-side { color: #AAB4C6; font-weight: 500; }
+.btn-ghost-side:hover { background: rgba(255, 255, 255, .06); }
+.btn-ghost-side .ico { color: #7D889B; }
+.app-sidebar-sep, .usuario-chip { border-color: rgba(255, 255, 255, .07); }
+.app-sidebar-sep { background: rgba(255, 255, 255, .07); }
+.busca-menu input { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .09); color: #E8ECF3; }
+.busca-menu input::placeholder { color: #7D889B; }
+.busca-menu input:focus { background: rgba(255, 255, 255, .1); border-color: rgba(224, 138, 85, .6); box-shadow: 0 0 0 3px rgba(224, 138, 85, .18); }
+.busca-menu kbd { background: transparent; border-color: rgba(255, 255, 255, .16); color: #8D98AA; }
+.atalho-paleta { border-color: rgba(255, 255, 255, .12); color: #8D98AA; }
+.atalho-paleta:hover { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .2); }
+.nav-contador { background: rgba(255, 255, 255, .1); color: #C5CEDC; font-weight: 600; }
+.btn-icone-side:hover { background: rgba(255, 255, 255, .08); }
+
+/* ---------- topo da página ---------- */
+.faixa-superior { background: color-mix(in srgb, var(--paper) 92%, transparent); }
+.faixa-titulo h1 { font-size: 30px; letter-spacing: -.035em; }
+.faixa-titulo span { color: var(--ink-soft); }
+.faixa-titulo .saudacao { display: block; font-size: 12.5px; font-weight: 500; color: var(--ink-3); margin: 0 0 4px; white-space: nowrap; letter-spacing: 0; }
+.faixa-titulo .saudacao b { color: var(--ink-soft); font-weight: 600; }
+.faixa-titulo .resumo-mes b { color: var(--ink); font-weight: 600; }
+.faixa-titulo .resumo-mes em { font-style: normal; color: var(--vermelho); font-weight: 600; }
+.btn-toggle-sidebar { border-radius: 11px; background: var(--paper-panel); border-color: var(--line); }
+
+/* ---------- botões ---------- */
+.btn-primario { border: 0; color: #fff;
+  background: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .26) 50%, transparent 65%) -160% 0 / 250% 100% no-repeat, linear-gradient(180deg, #C66535 0%, #A84B22 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 6px 16px -6px rgba(184, 90, 46, .55);
+  transition: transform .18s var(--ease), box-shadow .2s ease, background-position .8s ease, filter .15s ease; }
+.btn-primario:hover { background: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .26) 50%, transparent 65%) 160% 0 / 250% 100% no-repeat, linear-gradient(180deg, #C66535 0%, #A84B22 100%);
+  transform: translateY(-1px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 10px 22px -8px rgba(184, 90, 46, .65); }
+.btn-primario:active { transform: translateY(0) scale(.98); filter: brightness(.96); }
+.btn-secundario { background: var(--paper-panel); border-color: var(--line); box-shadow: 0 1px 2px rgba(14, 23, 38, .05); transition: transform .18s var(--ease), box-shadow .2s ease, border-color .15s ease, color .15s ease; }
+.btn-secundario:hover { border-color: var(--line-strong); color: var(--ink); transform: translateY(-1px); box-shadow: var(--sombra-md); }
+.btn-ghost:hover { background: rgba(14, 23, 38, .05); }
+.btn-perigo { background: linear-gradient(180deg, #D04A36, #B23524); border: 0; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2); }
+
+/* ---------- cartões e painéis ---------- */
+.painel, .painel-esquerdo, .painel-direito, .kpi-card, .kpi2, .grupo-kpi, .sf-card, .overview-table { border: 1px solid var(--line); box-shadow: var(--sombra-painel); }
+.painel-cabecalho h2 { font-size: 19px; letter-spacing: -.025em; }
+.kpi2 { padding: 18px 20px; }
+.kpi2-nome, .kpi-nome { color: var(--ink-soft); font-weight: 500; }
+.kpi2-num { font-size: 32px; }
+.grupo-kpi { border-radius: 16px; transition: transform .25s var(--ease), box-shadow .25s ease, border-color .2s ease; }
+.grupo-kpi:hover { transform: translateY(-3px); box-shadow: 0 2px 4px rgba(14, 23, 38, .04), 0 18px 34px -16px rgba(14, 23, 38, .28); }
+
+/* brilho na borda que segue o mouse (movimento.js liga .luz-on e --mx/--my) */
+.luz { position: relative; }
+.luz::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0; transition: opacity .35s ease; z-index: 2;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(224, 138, 85, .85), rgba(224, 138, 85, .25) 40%, transparent 65%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.luz.luz-on::after { opacity: 1; }
+/* inclinação 3D leve, só nos indicadores pequenos */
+.inclina { transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(var(--ty, 0px)); transition: transform .55s cubic-bezier(.2, .8, .2, 1), box-shadow .3s ease; }
+.inclina.luz-on { --ty: -3px; transition: transform .1s linear, box-shadow .3s ease; box-shadow: 0 2px 4px rgba(14, 23, 38, .04), 0 22px 40px -18px rgba(14, 23, 38, .30); }
+.kpi2:hover { transform: none; }   /* o "sobe" antigo agora vem do .inclina */
+.kpi2.inclina:hover { transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(var(--ty, 0px)); }
+
+/* ---------- grupos e linhas de empresa ---------- */
+#lista-grupos .grupo-card { box-shadow: 0 1px 2px rgba(14, 23, 38, .04); }
+.grupo-cabecalho { transition: background-color .2s ease; }
+.grupo-cabecalho:hover { background: #F2F4F7; }
+#lista-grupos .empresa-card { transition: background-color .18s ease; }
+#lista-grupos .empresa-card:hover { background: #FAFBFC; }
+.empresa-card .ico-pasta, .grupo-cabecalho .ico-pasta { color: var(--blue); }
+
+/* ---------- filtros em trilho com pílula que desliza (movimento.js) ---------- */
+.filtros-status { position: relative; background: #E8EBF0; }
+.filtros-status button { position: relative; z-index: 1; transition: color .2s ease; }
+.filtros-status.com-pilula button.ativo { background: transparent; box-shadow: none; }
+.trilho-pilula { position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 9px; background: #fff; box-shadow: 0 1px 3px rgba(14, 23, 38, .12); z-index: 0; pointer-events: none;
+  transition: transform .38s cubic-bezier(.3, 1.25, .5, 1), width .38s cubic-bezier(.3, 1.25, .5, 1); will-change: transform; }
+
+/* ---------- campos ---------- */
+.campo-form input, .campo-form select, .campo-form textarea, .dialogo-campo, .campo-busca input { border-color: var(--line-strong); transition: border-color .15s ease, box-shadow .2s ease; }
+.campo-form input:hover, .campo-form select:hover, .campo-form textarea:hover { border-color: #BCC4D0; }
+.campo-form input:focus, .campo-form select:focus, .campo-form textarea:focus, .dialogo-campo:focus, .campo-busca input:focus { border-color: var(--blue-bright); box-shadow: 0 0 0 4px rgba(224, 138, 85, .16); outline: none; }
+.campo-form label { letter-spacing: .06em; }
+
+/* ---------- tabelas ---------- */
+table tbody tr { transition: background-color .18s ease; }
+
+/* ---------- janelas, avisos, paleta ---------- */
+.modal-fundo, .dialogo-fundo, .paleta-fundo { background: rgba(7, 10, 16, .46); }
+.modal-conteudo { border-radius: 22px; box-shadow: var(--sombra-lg), 0 0 0 1px rgba(14, 23, 38, .05); }
+.toast { background: #0E1522; border-radius: 14px; box-shadow: 0 20px 40px -12px rgba(7, 10, 16, .5); }
+.paleta { border-radius: 20px; }
+.paleta-item { transition: background-color .15s ease; }
+.paleta-item.ativo { box-shadow: inset 3px 0 0 var(--blue-bright); }
+.paleta-ic.empresa { background: linear-gradient(140deg, #18243A, #0E1522); font-family: var(--fonte-titulo); }
+
+/* ---------- login ---------- */
+.card-login { border: 1px solid var(--line); box-shadow: 0 30px 70px -28px rgba(14, 23, 38, .35); }
+.form-login input:focus { border-color: var(--blue-bright); box-shadow: 0 0 0 4px rgba(224, 138, 85, .16); }
+
+/* emissão: total em número grande */
+.emi-total-bloco b { font-family: var(--fonte-titulo); letter-spacing: -.03em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .inclina, .inclina.luz-on { transform: none !important; }
+  .luz::after { display: none; }
+}
+@media (hover: none) { .luz::after { display: none; } .inclina { transform: none; } }
+.resumo-mes b, .resumo-mes em { white-space: nowrap; }

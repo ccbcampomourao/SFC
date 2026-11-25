@@ -13,6 +13,11 @@
   } catch {}
   // Sem transições até a página terminar de montar (evita animações "fantasma" no carregamento).
   raiz.classList.add("sem-transicao");
+  // Transição suave entre páginas: quando o navegador a cancela (troca rápida de página),
+  // não é erro de verdade — só não deixa o aviso "Transition was aborted" aparecer no console.
+  const calarTransicao = (e) => { const t = e.viewTransition; if (t) { t.ready.catch(() => {}); t.finished.catch(() => {}); t.updateCallbackDone && t.updateCallbackDone.catch(() => {}); } };
+  window.addEventListener("pagereveal", calarTransicao);
+  window.addEventListener("pageswap", calarTransicao);
   window.addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => raiz.classList.remove("sem-transicao"))));
 
   const P = {

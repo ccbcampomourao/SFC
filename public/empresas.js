@@ -84,7 +84,17 @@ function renderizarDashboard() {
   });
   const nav = $("#nav-cont-empresas");
   if (nav) nav.textContent = total || "";
+  atualizarResumoMes(total, fechadas, pendentes);
   renderizarCardsGrupos();
+}
+
+// Linha embaixo do título: "3 de 8 empresas já fecharam novembro · 2 pendentes"
+function atualizarResumoMes(total, fechadas, pendentes) {
+  const sub = $(".faixa-titulo > span:not(.saudacao)");
+  if (!sub || !total) return;
+  const mes = ((typeof rotuloMesTrabalho === "function" ? rotuloMesTrabalho() : "") || "o mês").trim().split(/\s+/)[0].toLowerCase();
+  const txt = `<span class="resumo-mes"><b>${fechadas} de ${total}</b> empresa${total === 1 ? "" : "s"} já fecharam ${escaparHtml(mes)}${pendentes ? ` · <em>${pendentes} pendente${pendentes === 1 ? "" : "s"}</em>` : ""}</span>`;
+  if (sub.innerHTML !== txt) sub.innerHTML = txt;
 }
 
 // Um cartão por grupo: quantas empresas, quantas já fechadas no mês e a
