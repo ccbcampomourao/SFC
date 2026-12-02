@@ -362,7 +362,7 @@ function _assinaturaDados(valor) {
       for (const k of Object.keys(v).sort()) {
         const x = norm(v[k]);
         // valores que significam "o padrão": sem status, município padrão da NFS-e
-        if ((k === "status" && x === "SEM") || (k === "municipioNfse" && x === MUNICIPIO_NFSE_PADRAO)) continue;
+        if ((k === "status" && x === "SEM") || (k === "municipioNfse" && x === MUNICIPIO_NFSE_PADRAO) || k === "rev") continue;
         if (x === undefined || x === null || x === false || x === "" || (Array.isArray(x) && !x.length) ||
             (x && typeof x === "object" && !Array.isArray(x) && !Object.keys(x).length)) continue;
         o[k] = x;
@@ -440,6 +440,7 @@ function aplicarDados(dados) {
     p.comentarios = p.comentarios || [];
     p.anexos = p.anexos || [];
   });
+  _base = _clonarDados(ESTADO);
   limparAlterado();
   // contadores do menu lateral
   const navEmp = $("#nav-cont-empresas"), navPar = $("#nav-cont-parcelamentos");
@@ -525,10 +526,30 @@ $("#btn-salvar")?.addEventListener("click", () => salvar());
 async function salvar() {
   return comCarregando($("#btn-salvar"), async () => {
     try {
-      const assinatura = _assinaturaDados(ESTADO); // o que está indo agora (edições durante o envio continuam pendentes)
-      await api("/api/data", { method: "POST", body: JSON.stringify(ESTADO) });
-      limparAlterado(assinatura);
-      notificar("Tudo salvo", "ok");
+      let juntou = null;
+      for (let tentativa = 0; ; tentativa++) {
+        const envio = JSON.stringify(ESTADO);      // o que está indo agora (edições durante o envio continuam pendentes)
+        const assinatura = _assinaturaDados(ESTADO);
+        try {
+          const r = await api("/api/data", { method: "POST", body: envio });
+          ESTADO.rev = r.rev;
+          _base = JSON.parse(envio); _base.rev = r.rev;
+          limparAlterado(assinatura);
+          break;
+        } catch (err) {
+          if (err.status !== 409 || !err.conflito) throw err;
+          if (err.desatualizada) { avisar("O Prumo foi atualizado enquanto esta página estava aberta. Copie o que precisar, recarregue a página (Ctrl+F5) e refaça só o que faltar.", { titulo: "Recarregue a página", tipo: "aviso" }); return false; }
+          if (tentativa >= 2) throw err;
+          // outra aba/pessoa salvou no meio: junta o que mudou lá com o que mudou aqui, campo a campo
+          juntou = juntarComServidor(await api("/api/data"));
+        }
+      }
+      if (juntou) {
+        if (typeof renderizarPagina === "function") renderizarPagina();
+        if (juntou.conflitos.length) {
+          avisar(`Outra aba ou pessoa salvou a lista enquanto você editava. O Prumo juntou as duas versões.\n\nEstes itens foram mudados nos dois lugares; ficou o que está nesta tela:\n• ${juntou.conflitos.slice(0, 12).join("\n• ")}${juntou.conflitos.length > 12 ? `\n• e mais ${juntou.conflitos.length - 12}` : ""}`, { titulo: "Alterações juntadas", tipo: "aviso" });
+        } else notificar("Salvo · juntei com o que outra aba/pessoa tinha salvo antes", "ok");
+      } else notificar("Tudo salvo", "ok");
       return true;
     } catch (err) {
       notificar("Erro ao salvar: " + err.message, "erro");
@@ -537,16 +558,109 @@ async function salvar() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// JUNTAR ALTERAÇÕES (duas abas/pessoas salvando a mesma lista)
+// base = como a lista estava quando esta tela carregou/salvou; local = esta tela; servidor = o que
+// está gravado agora. Para cada empresa/tarefa/parcelamento (pelo id) e para cada campo: o que esta
+// tela mudou fica; o que não mudou aqui vem do servidor. Só é "conflito" quando o MESMO campo da
+// MESMA empresa mudou nos dois lados com valores diferentes (aí fica o desta tela e o usuário é avisado).
+// ---------------------------------------------------------------------------
+let _base = null;
+function _clonarDados(x) { return JSON.parse(JSON.stringify(x)); }
+function _igualDados(a, b) { return _assinaturaDados(a === undefined ? null : a) === _assinaturaDados(b === undefined ? null : b); }
+function _juntarObjeto(b, l, s, rotulo, conflitos) {
+  const out = {};
+  for (const k of new Set([...Object.keys(l || {}), ...Object.keys(s || {}), ...Object.keys(b || {})])) {
+    if (k === "rev") continue;
+    const bv = b ? b[k] : undefined, lv = l ? l[k] : undefined, sv = s ? s[k] : undefined;
+    const mudouAqui = !_igualDados(lv, bv), mudouLa = !_igualDados(sv, bv);
+    if (mudouAqui && mudouLa && !_igualDados(lv, sv)) conflitos.push(`${rotulo} (${k})`);
+    const v = mudouAqui ? lv : sv;
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+function _juntarLista(b, l, s, rotulo, conflitos) {
+  b = b || []; l = l || []; s = s || [];
+  const M = (a) => new Map(a.filter((x) => x && x.id).map((x) => [x.id, x]));
+  const B = M(b), L = M(l), S = M(s);
+  const ordemAqui = !_igualDados(l.map((x) => x.id), b.map((x) => x.id));
+  const fila = ordemAqui ? [...l, ...s] : [...s, ...l];
+  const vistos = new Set(), out = [];
+  for (const x of fila) {
+    if (!x || !x.id || vistos.has(x.id)) continue;
+    vistos.add(x.id);
+    const id = x.id, nB = B.has(id), nL = L.has(id), nS = S.has(id);
+    const mudouAqui = nL && (!nB || !_igualDados(B.get(id), L.get(id))), mudouLa = nS && (!nB || !_igualDados(B.get(id), S.get(id)));
+    if (nL && nS) out.push(nB ? _juntarObjeto(B.get(id), L.get(id), S.get(id), rotulo(L.get(id)), conflitos) : L.get(id));
+    else if (nL) { if (!nB) out.push(L.get(id)); else if (mudouAqui) { conflitos.push(`${rotulo(L.get(id))} (apagada na outra tela)`); out.push(L.get(id)); } }
+    else if (nS) { if (!nB) out.push(S.get(id)); else if (mudouLa) { conflitos.push(`${rotulo(S.get(id))} (apagada nesta tela)`); out.push(S.get(id)); } }
+  }
+  return out;
+}
+function juntarAlteracoes(base, local, servidor) {
+  const conflitos = [];
+  // empresas: lista única com o nome do grupo como mais um campo (mudar de grupo também é alteração)
+  const plano = (d) => (d.grupos || []).flatMap((g) => (g.empresas || []).map((e) => ({ ...e, __grupo: g.nome })));
+  const empresas = _juntarLista(plano(base), plano(local), plano(servidor), (e) => e.nome || "empresa", conflitos);
+  const grupos = _juntarLista((base.grupos || []).map((g) => ({ id: g.nome })), (local.grupos || []).map((g) => ({ id: g.nome })),
+    (servidor.grupos || []).map((g) => ({ id: g.nome })), (g) => `grupo ${g.id}`, conflitos).map((g) => ({ nome: g.id, empresas: [] }));
+  const porNome = new Map(grupos.map((g) => [g.nome, g]));
+  for (const { __grupo, ...e } of empresas) {
+    let g = porNome.get(__grupo);
+    if (!g) { g = { nome: __grupo, empresas: [] }; grupos.push(g); porNome.set(__grupo, g); }
+    g.empresas.push(e);
+  }
+  const mesB = base.mesTrabalho, mesL = local.mesTrabalho;
+  return {
+    resultado: {
+      grupos,
+      checklist: _juntarLista(base.checklist, local.checklist, servidor.checklist, (t) => `tarefa "${t.texto || ""}"`, conflitos),
+      parcelamentos: _juntarLista(base.parcelamentos, local.parcelamentos, servidor.parcelamentos, (p) => `parcelamento ${p.nome || ""}`, conflitos),
+      ...((!_igualDados(mesL, mesB) ? mesL : servidor.mesTrabalho) ? { mesTrabalho: !_igualDados(mesL, mesB) ? mesL : servidor.mesTrabalho } : {}),
+      rev: servidor.rev,
+    },
+    conflitos,
+  };
+}
+// Troca o ESTADO pelo resultado juntado, mantendo os mesmos objetos de empresa quando possível
+// (telas abertas e menus seguem apontando para a empresa certa).
+function juntarComServidor(servidor) {
+  const { resultado, conflitos } = juntarAlteracoes(_base || { grupos: [], checklist: [], parcelamentos: [] }, _clonarDados(ESTADO), servidor);
+  const antigas = new Map();
+  (ESTADO.grupos || []).forEach((g) => g.empresas.forEach((e) => antigas.set(e.id, e)));
+  resultado.grupos.forEach((g) => { g.empresas = g.empresas.map((e) => {
+    const velho = antigas.get(e.id);
+    if (!velho) return e;
+    for (const k of Object.keys(velho)) if (!(k in e)) delete velho[k];
+    return Object.assign(velho, e);
+  }); });
+  ESTADO.grupos = resultado.grupos;
+  ESTADO.checklist = resultado.checklist;
+  ESTADO.parcelamentos = resultado.parcelamentos;
+  if (resultado.mesTrabalho) ESTADO.mesTrabalho = resultado.mesTrabalho; else delete ESTADO.mesTrabalho;
+  ESTADO.rev = resultado.rev;
+  _base = _clonarDados(servidor);
+  ESTADO.grupos.forEach((g) => g.empresas.forEach((e) => { e.comentarios = e.comentarios || []; e.anexos = e.anexos || []; }));
+  return { conflitos };
+}
+
 $("#btn-nova-lista")?.addEventListener("click", async () => {
+  if (_timerConferir) conferirAlteracoes();
+  const pendente = _alteracoesPendentes && $("#btn-salvar");
   const ok = await confirmar(
-    "Mantém o nome e os dados de acesso de cada empresa, mas apaga status, checkboxes (NFS/NFE/NFC/Fechado), comentários e anexos de todas elas.\n\nAs tarefas do dia e os parcelamentos NÃO são afetados.",
+    "Mantém o cadastro de cada empresa (nome, CNPJ, senhas, e-mail, WhatsApp, sócios) e zera o que é do mês: status, NFS/NFE/NFC, Fechado, Sem movimento, guia DAS importada, comentários e anexos.\n\n" +
+    "Antes de zerar, o Prumo guarda uma cópia da lista atual em \"Abrir período\" — dá para voltar.\n" +
+    "O mês de trabalho passa para o mês seguinte. Tarefas do dia e parcelamentos NÃO são afetados." +
+    (pendente ? "\n\nVocê tem alterações não salvas: elas serão salvas primeiro, para entrarem na cópia." : ""),
     { titulo: "Criar uma nova lista?", textoOk: "Criar nova lista", perigo: true }
   );
   if (!ok) return;
+  if (pendente && !(await salvar())) return; // não zera se não conseguiu salvar o que estava pendente
   try {
-    await api("/api/reset", { method: "POST" });
+    const r = await api("/api/reset", { method: "POST" });
     await carregarDados();
-    notificar("Nova lista criada", "ok");
+    notificar(`Nova lista criada${r && r.copia ? ` · cópia em "${r.copia}"` : ""}`, "ok");
   } catch (err) {
     notificar("Erro: " + err.message, "erro");
   }
@@ -592,19 +706,22 @@ $("#btn-abrir-periodo")?.addEventListener("click", async () => {
     const data = new Date(p.criadoEm).toLocaleString("pt-BR");
     item.innerHTML = `
       <span class="linha-icone">${icone("arquivo")}</span>
-      <span class="linha-texto"><b>${escaparHtml(p.nome)}</b><small>Salvo em ${escaparHtml(data)}</small></span>
+      <span class="linha-texto"><b>${escaparHtml(p.nome)}</b><small>${p.automatico ? "Cópia automática · " : "Salvo em "}${escaparHtml(data)}</small></span>
       <button type="button" class="btn-secundario btn-sm" data-restaurar>${icone("atualizar")}Restaurar</button>
       <button type="button" class="btn-icone" data-apagar title="Apagar período">${icone("lixeira")}</button>
     `;
     item.querySelector("[data-restaurar]").addEventListener("click", async (ev) => {
-      const ok = await confirmar(`Os dados atuais (empresas, tarefas e parcelamentos) serão SUBSTITUÍDOS pelos do período "${p.nome}".`, { titulo: "Restaurar período?", textoOk: "Restaurar", perigo: true });
+      if (_timerConferir) conferirAlteracoes();
+      const pendente = _alteracoesPendentes && $("#btn-salvar");
+      const ok = await confirmar(`Os dados atuais (empresas, tarefas e parcelamentos) serão SUBSTITUÍDOS pelos do período "${p.nome}".\n\nAntes, o Prumo guarda uma cópia da lista atual aqui em "Abrir período" — dá para voltar.${pendente ? "\nAs alterações não salvas serão salvas primeiro, para entrarem na cópia." : ""}`, { titulo: "Restaurar período?", textoOk: "Restaurar", perigo: true });
       if (!ok) return;
-      await comCarregando(ev.currentTarget || item.querySelector("[data-restaurar]"), async () => {
+      if (pendente && !(await salvar())) return;
+      await comCarregando(item.querySelector("[data-restaurar]"), async () => {
         try {
-          await api("/api/periodos/importar", { method: "POST", body: JSON.stringify({ nome: p.nome }) });
+          const r = await api("/api/periodos/importar", { method: "POST", body: JSON.stringify({ nome: p.nome }) });
           fecharModal();
           await carregarDados();
-          notificar(`Período "${p.nome}" restaurado`, "ok");
+          notificar(`Período "${p.nome}" restaurado${r && r.copia ? ` · a lista anterior ficou em "${r.copia}"` : ""}`, "ok");
         } catch (err) {
           notificar(err.message, "erro");
         }

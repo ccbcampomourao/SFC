@@ -115,6 +115,22 @@ async function pedirRedefinicao(env, origin, usuario) {
   return { enviado: true };
 }
 
+// Limite de senha errada no login: 8 falhas (por IP ou por usuário) travam 15 minutos.
+// Fica no cache da Cloudflare (de graça e sem gastar as 1.000 gravações/dia do KV).
+const LOGIN_MAX_FALHAS = 8, LOGIN_JANELA_S = 900;
+const _chaveLogin = (k) => new Request(`https://prumo-limite.invalid/login/${encodeURIComponent(k)}`);
+async function tentativasLogin(k) {
+  try { const r = await caches.default.match(_chaveLogin(k)); return r ? Number(await r.text()) || 0 : 0; } catch { return 0; }
+}
+async function anotarTentativaLogin(k, ctx) {
+  try {
+    const n = (await tentativasLogin(k)) + 1;
+    const p = caches.default.put(_chaveLogin(k), new Response(String(n), { headers: { "Cache-Control": `max-age=${LOGIN_JANELA_S}` } }));
+    if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
+  } catch {}
+}
+async function limparTentativasLogin(k) { try { await caches.default.delete(_chaveLogin(k)); } catch {} }
+
 // Derruba as sessões abertas de um usuário (ao bloquear ou trocar a senha).
 // As sessões guardam o usuário nos metadados da chave, então dá para achar só listando.
 async function encerrarSessoesDe(env, username, exceto = null) {
@@ -186,7 +202,7 @@ async function lerDadosCompletos(env, prefixo = "") {
     empresas: g.empresas.map((e) => ({ ...e, comentarios: comentEmp[e.id] || [] })),
   }));
   const parcelamentos = parcelamentosObj.parcelamentos.map((p) => ({ ...p, comentarios: comentPar[p.id] || [] }));
-  return { grupos, checklist, parcelamentos, ...(dados.mesTrabalho ? { mesTrabalho: dados.mesTrabalho } : {}) };
+  return { grupos, checklist, parcelamentos, ...(dados.mesTrabalho ? { mesTrabalho: dados.mesTrabalho } : {}), rev: Number(dados.rev) || 0 };
 }
 
 // Grava o estado completo, separando: cadastro/status -> KV_EMPRESAS, comentários/tarefas -> KV_COMENTARIOS.
@@ -214,21 +230,54 @@ async function gravarDadosCompletos(env, estado, prefixo = "") {
 
   // O plano gratuito do KV permite só 1.000 gravações por dia: cada chave só é regravada se
   // o conteúdo realmente mudou (ler é barato — 100.000 leituras/dia).
-  const gravarSeMudou = async (kv, chave, valor) => {
-    const atual = await kv.get(chave);
-    if (atual === valor) return false;
-    await kv.put(chave, valor);
-    return true;
-  };
-  await Promise.all([
-    gravarSeMudou(env.KV_EMPRESAS, `${prefixo}dados`, JSON.stringify(/^\d{4}-\d{2}$/.test(estado.mesTrabalho || "") ? { grupos, mesTrabalho: estado.mesTrabalho } : { grupos })),
-    gravarSeMudou(env.KV_EMPRESAS, `${prefixo}parcelamentos`, JSON.stringify({ parcelamentos })),
-    gravarSeMudou(env.KV_COMENTARIOS, `${prefixo}checklist`, JSON.stringify(estado.checklist || [])),
-    gravarSeMudou(env.KV_COMENTARIOS, `${prefixo}comentariosEmpresas`, JSON.stringify(comentariosEmpresas)),
-    gravarSeMudou(env.KV_COMENTARIOS, `${prefixo}comentariosParcelamentos`, JSON.stringify(comentariosParcelamentos)),
-  ]);
+  // A versão ("rev") só sobe quando alguma chave muda de verdade; um "Salvar" sem mudança não grava nada.
+  const mes = /^\d{4}-\d{2}$/.test(estado.mesTrabalho || "") ? { mesTrabalho: estado.mesTrabalho } : {};
+  const novos = [
+    [env.KV_EMPRESAS, `${prefixo}parcelamentos`, JSON.stringify({ parcelamentos })],
+    [env.KV_COMENTARIOS, `${prefixo}checklist`, JSON.stringify(estado.checklist || [])],
+    [env.KV_COMENTARIOS, `${prefixo}comentariosEmpresas`, JSON.stringify(comentariosEmpresas)],
+    [env.KV_COMENTARIOS, `${prefixo}comentariosParcelamentos`, JSON.stringify(comentariosParcelamentos)],
+  ];
+  const [atuais, dadosAtual] = await Promise.all([Promise.all(novos.map(([kv, k]) => kv.get(k))), env.KV_EMPRESAS.get(`${prefixo}dados`, "json")]);
+  const mudaram = novos.filter((n, i) => atuais[i] !== n[2]);
+  const semRev = JSON.stringify({ grupos, ...mes });
+  const dadosMudou = !dadosAtual || JSON.stringify({ grupos: dadosAtual.grupos, ...(dadosAtual.mesTrabalho ? { mesTrabalho: dadosAtual.mesTrabalho } : {}) }) !== semRev;
+  const revAnterior = Number(dadosAtual && dadosAtual.rev) || 0;
+  let rev = revAnterior;
+  if (Number.isInteger(estado.rev) && (dadosMudou || mudaram.length)) rev = estado.rev;     // houve mudança: grava a versão nova
+  else if (Number.isInteger(estado.rev) && !prefixo) rev = revAnterior;                       // nada mudou: versão fica
+  const dadosStr = JSON.stringify({ grupos, ...mes, ...(rev ? { rev } : {}) });
+  const gravar = [...mudaram];
+  if (dadosMudou || rev !== revAnterior) gravar.push([env.KV_EMPRESAS, `${prefixo}dados`, dadosStr]);
+  await Promise.all(gravar.map(([kv, k, v]) => kv.put(k, v)));
 
-  return { grupos, checklist: estado.checklist || [], parcelamentos, ...(estado.mesTrabalho ? { mesTrabalho: estado.mesTrabalho } : {}) };
+  return { grupos, checklist: estado.checklist || [], parcelamentos, ...mes, ...(rev ? { rev } : {}) };
+}
+
+// Guarda uma cópia automática no "Abrir período" e mantém só as 12 automáticas mais novas
+// (as que o usuário salvou com nome nunca são apagadas).
+const COPIAS_AUTOMATICAS_MAX = 12;
+async function guardarCopiaAutomatica(env, estado, nomeCopia) {
+  await gravarDadosCompletos(env, estado, `periodo:${nomeCopia}:`);
+  const indice = (await env.KV_EMPRESAS.get("periodos_index", "json")) || [];
+  let novo = [{ nome: nomeCopia, criadoEm: new Date().toISOString(), automatico: true }, ...indice.filter((p) => p.nome !== nomeCopia)];
+  const automaticas = novo.filter((p) => p.automatico);
+  const sobram = new Set(automaticas.slice(COPIAS_AUTOMATICAS_MAX).map((p) => p.nome));
+  if (sobram.size) {
+    novo = novo.filter((p) => !sobram.has(p.nome));
+    await Promise.all([...sobram].flatMap((n) => [
+      env.KV_EMPRESAS.delete(`periodo:${n}:dados`), env.KV_EMPRESAS.delete(`periodo:${n}:parcelamentos`),
+      env.KV_COMENTARIOS.delete(`periodo:${n}:checklist`), env.KV_COMENTARIOS.delete(`periodo:${n}:comentariosEmpresas`),
+      env.KV_COMENTARIOS.delete(`periodo:${n}:comentariosParcelamentos`)]));
+  }
+  await env.KV_EMPRESAS.put("periodos_index", JSON.stringify(novo));
+}
+
+// Versão da lista principal: cada gravação soma 1. Quem salva diz em qual versão se baseou;
+// se outra aba/pessoa salvou no meio, o servidor recusa (409) e a tela junta as alterações.
+async function revAtual(env) {
+  const d = await env.KV_EMPRESAS.get("dados", "json");
+  return Number(d && d.rev) || 0;
 }
 
 // Migração automática e transparente: se ainda existirem dados no formato antigo (tudo dentro do
@@ -1313,11 +1362,19 @@ export default {
       // ---------- LOGIN ----------
       if (pathname === "/api/auth/login" && request.method === "POST") {
         const { username, password } = await request.json();
+        const ip = request.headers.get("CF-Connecting-IP") || "local";
+        const chaves = [`ip/${ip}`, `usuario/${String(username || "").toLowerCase().slice(0, 64)}`];
+        const falhas = Math.max(...(await Promise.all(chaves.map((k) => tentativasLogin(k)))));
+        if (falhas >= LOGIN_MAX_FALHAS) {
+          return json({ erro: "Muitas tentativas de senha errada. Espere 15 minutos e tente de novo (ou use \"Esqueci a senha\")." }, 429);
+        }
         const usuarios = (await env.SFC_KV.get("users", "json")) || [];
         const usuario = usuarios.find((u) => u.username === username);
         if (!usuario || !(await conferirSenha(password, usuario.hash, usuario.salt))) {
+          await Promise.all(chaves.map((k) => anotarTentativaLogin(k, ctx)));
           return json({ erro: "Usuário ou senha inválidos." }, 401);
         }
+        await Promise.all(chaves.map((k) => limparTentativasLogin(k)));
         if (usuario.bloqueado) {
           return json({ erro: "Seu acesso está bloqueado. Fale com o responsável pelo sistema no escritório.", bloqueado: true }, 403);
         }
@@ -1395,6 +1452,10 @@ export default {
         const id = String(identificador || "").trim().toLowerCase();
         const mensagem = "Se esse usuário ou e-mail estiver cadastrado, enviamos um link para criar uma nova senha. Confira o e-mail (e o spam). O link vale por 1 hora.";
         if (!id) return json({ erro: "Informe seu usuário ou e-mail." }, 400);
+        // no máximo 3 pedidos a cada 15 min por pessoa e 8 por IP (cada pedido grava no KV e manda e-mail)
+        const ipE = request.headers.get("CF-Connecting-IP") || "local";
+        if ((await tentativasLogin(`esqueci/${id.slice(0, 80)}`)) >= 3 || (await tentativasLogin(`esqueci-ip/${ipE}`)) >= LOGIN_MAX_FALHAS) return json({ ok: true, mensagem });
+        await Promise.all([anotarTentativaLogin(`esqueci/${id.slice(0, 80)}`, ctx), anotarTentativaLogin(`esqueci-ip/${ipE}`, ctx)]);
         const usuarios = (await env.SFC_KV.get("users", "json")) || [];
         const usuario = usuarios.find((u) => String(u.username).toLowerCase() === id || String(u.email || "").toLowerCase() === id);
         try { await pedirRedefinicao(env, url.origin, usuario); } catch { /* falha de e-mail não muda a resposta */ }
@@ -1458,8 +1519,10 @@ export default {
       if (pathname === "/api/robo/vincular" && request.method === "POST") {
         const { codigo, nome } = await request.json().catch(() => ({}));
         const cod = String(codigo || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const ipV = `vincular/${request.headers.get("CF-Connecting-IP") || "local"}`;
+        if ((await tentativasLogin(ipV)) >= LOGIN_MAX_FALHAS) return json({ erro: "Muitas tentativas com código errado. Espere 15 minutos." }, 429);
         const reg = cod.length === 6 ? await env.SFC_KV.get(`robo-codigo:${cod}`, "json") : null;
-        if (!reg) return json({ erro: "Código inválido ou vencido. Gere um novo no Prumo (NFA-e → Robôs → Vincular computador)." }, 400);
+        if (!reg) { await anotarTentativaLogin(ipV, ctx); return json({ erro: "Código inválido ou vencido. Gere um novo no Prumo (NFA-e → Robôs → Vincular computador)." }, 400); }
         await env.SFC_KV.delete(`robo-codigo:${cod}`); // código vale uma vez só
         const token = bufParaHex(crypto.getRandomValues(new Uint8Array(32)));
         const estado = await lerEstadoRobos(env);
@@ -1858,9 +1921,20 @@ export default {
       }
 
       if (pathname === "/api/data" && request.method === "POST") {
-        const body = await request.json();
-        await gravarDadosCompletos(env, body);
-        return json({ ok: true, salvoEm: new Date().toISOString() });
+        const body = await request.json().catch(() => null);
+        if (!body || !Array.isArray(body.grupos) || !body.grupos.every((g) => g && typeof g.nome === "string" && Array.isArray(g.empresas))) {
+          return json({ erro: "Dados inválidos: nada foi gravado." }, 400);
+        }
+        const atual = await revAtual(env);
+        if (!Number.isInteger(body.rev)) {
+          // tela aberta antes desta atualização do Prumo: não deixa gravar por cima sem saber o que mudou
+          return json({ erro: "O Prumo foi atualizado. Recarregue a página (Ctrl+F5) antes de salvar.", conflito: true, rev: atual, desatualizada: true }, 409);
+        }
+        if (body.rev !== atual) {
+          return json({ erro: "Outra aba ou pessoa salvou a lista enquanto você editava.", conflito: true, rev: atual }, 409);
+        }
+        const gravado = await gravarDadosCompletos(env, { ...body, rev: atual + 1 });
+        return json({ ok: true, salvoEm: new Date().toISOString(), rev: gravado.rev || 0 });
       }
 
       // ---------- NOVA LISTA (reset mensal) ----------
@@ -1869,23 +1943,32 @@ export default {
       // algum período salvo ainda precise deles — use a lixeira em cada anexo pra apagar de vez).
       if (pathname === "/api/reset" && request.method === "POST") {
         const estado = await lerDadosCompletos(env);
+        // 1) Cópia automática da lista atual em "Abrir período" (dá para voltar se clicar sem querer).
+        const mes = /^\d{4}-\d{2}$/.test(estado.mesTrabalho || "") ? estado.mesTrabalho : null;
+        const hoje = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10); // horário de Brasília
+        const nomeCopia = `${mes ? `${mes.slice(5)}-${mes.slice(0, 4)}` : `${hoje.slice(8)}-${hoje.slice(5, 7)}-${hoje.slice(0, 4)}`} (antes da nova lista)`;
+        await guardarCopiaAutomatica(env, estado, nomeCopia);
+        // 2) Zera tudo o que é do mês e mantém o cadastro (CNPJ, senhas, e-mail, WhatsApp, sócios,
+        //    município, histórico de NFS-e por mês...).
         const novosGrupos = estado.grupos.map((g) => ({
           nome: g.nome,
-          // Mantém todos os dados cadastrais (CNPJ, senhas, e-mail, WhatsApp, cadastro econômico...)
-          // e zera só o que é do mês: status, checkboxes, comentários e anexos.
-          empresas: g.empresas.map((e) => ({
+          empresas: g.empresas.map(({ das, ...e }) => ({
             ...e,
             status: "SEM",
             nfs: false,
             nfe: false,
             nfc: false,
             fechado: false,
+            semMovimento: false,
             comentarios: [],
             anexos: [],
           })),
         }));
-        await gravarDadosCompletos(env, { grupos: novosGrupos, checklist: estado.checklist, parcelamentos: estado.parcelamentos });
-        return json({ ok: true });
+        // 3) O mês de trabalho avança um mês (era "11/2026" -> passa a "12/2026").
+        let proximo;
+        if (mes) { const [a, m] = mes.split("-").map(Number); proximo = m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, "0")}`; }
+        await gravarDadosCompletos(env, { grupos: novosGrupos, checklist: estado.checklist, parcelamentos: estado.parcelamentos, ...(proximo ? { mesTrabalho: proximo } : {}), rev: estado.rev + 1 });
+        return json({ ok: true, copia: nomeCopia, mesTrabalho: proximo || null, rev: estado.rev + 1 });
       }
 
       // ---------- PERÍODOS NOMEADOS (ex: "07-2026") — salvar e restaurar arquivos de períodos ----------
@@ -1896,7 +1979,7 @@ export default {
 
       if (pathname === "/api/periodos" && request.method === "POST") {
         const { nome } = await request.json();
-        const nomeLimpo = (nome || "").trim();
+        const nomeLimpo = String(nome || "").replace(/[:\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
         if (!nomeLimpo) return json({ erro: "Informe um nome para o período (ex: 07-2026)." }, 400);
 
         const estadoAtual = await lerDadosCompletos(env);
@@ -1916,8 +1999,13 @@ export default {
         if (!existe) return json({ erro: `Período "${nomeLimpo}" não encontrado.` }, 404);
 
         const estadoDoPeriodo = await lerDadosCompletos(env, `periodo:${nomeLimpo}:`);
-        await gravarDadosCompletos(env, estadoDoPeriodo);
-        return json({ ok: true });
+        // cópia automática da lista atual antes de substituir (dá para voltar se abrir o período errado)
+        const atual = await lerDadosCompletos(env);
+        const agoraBr = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+        const nomeCopia = `${agoraBr.slice(8, 10)}-${agoraBr.slice(5, 7)}-${agoraBr.slice(0, 4)} ${agoraBr.slice(11, 13)}h${agoraBr.slice(14, 16)} (antes de abrir ${nomeLimpo})`.slice(0, 90);
+        await guardarCopiaAutomatica(env, atual, nomeCopia);
+        await gravarDadosCompletos(env, { ...estadoDoPeriodo, rev: atual.rev + 1 });
+        return json({ ok: true, copia: nomeCopia });
       }
 
       if (pathname.startsWith("/api/periodos/") && request.method === "DELETE") {
@@ -2398,7 +2486,8 @@ export default {
         const novosGrupos = backup.grupos.map((g) => ({ nome: g.nome, empresas: remapear(g.empresas || []) }));
         const novosParcelamentos = remapear(backup.parcelamentos || []);
 
-        await gravarDadosCompletos(env, { grupos: novosGrupos, checklist: backup.checklist || [], parcelamentos: novosParcelamentos });
+        await gravarDadosCompletos(env, { grupos: novosGrupos, checklist: backup.checklist || [], parcelamentos: novosParcelamentos,
+          ...(/^\d{4}-\d{2}$/.test(backup.mesTrabalho || "") ? { mesTrabalho: backup.mesTrabalho } : {}), rev: (await revAtual(env)) + 1 });
         return json({ ok: true });
       }
 

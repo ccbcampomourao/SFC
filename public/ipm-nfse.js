@@ -605,14 +605,14 @@ function _htmlDetalhe(e) {
     <thead><tr><th>Nº</th><th>Data</th><th>Tomador</th><th class="num">Valor</th><th class="num">ISS retido</th><th>Situação</th><th></th></tr></thead>
     <tbody>${notas.map((n, i) => `
       <tr class="${n.dados.cancelada ? "cancelada" : ""}">
-        <td class="num-nota">${n.numero}</td>
+        <td class="num-nota">${escaparHtml(String(n.numero ?? ""))}</td>
         <td>${escaparHtml(n.dados.data || "")}</td>
         <td class="tomador">${escaparHtml(n.dados.tomadorNome || "—")}${n.dados.tomadorCnpj ? `<small>${_fmtDoc(n.dados.tomadorCnpj)}</small>` : ""}</td>
         <td class="num">${_brl(n.dados.valorTotal)}</td>
         <td class="num">${n.dados.issRetido ? _brl(n.dados.issRetido) : "—"}</td>
         <td>${n.dados.cancelada ? `<span class="etiqueta etiqueta-erro">Cancelada</span>` : `<span class="etiqueta etiqueta-ok">Emitida</span>`}</td>
         <td class="acoes-nota">
-          ${n.dados.link ? `<a class="btn-ghost btn-sm" href="${escaparHtml(n.dados.link)}" target="_blank" rel="noopener" title="Abrir a nota no site da prefeitura">${icone("link")}</a>` : ""}
+          ${/^https?:\/\//i.test(n.dados.link || "") ? `<a class="btn-ghost btn-sm" href="${escaparHtml(n.dados.link)}" target="_blank" rel="noopener" title="Abrir a nota no site da prefeitura">${icone("link")}</a>` : ""}
           <button type="button" class="btn-ghost btn-sm" data-xml="${i}" title="Baixar o XML desta nota">${icone("baixar")}XML</button>
         </td>
       </tr>`).join("")}</tbody></table></div>`;
